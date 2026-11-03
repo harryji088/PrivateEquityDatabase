@@ -1,0 +1,111 @@
+{
+  "description": "用户2026-10-20授权：已确认冲突的累计净值，从首个冲突周起按原表周收益复利；缺报跨期使用原表累计净值区间比值衔接，不补造缺失周。",
+  "gap_policy": "source_nav_ratio",
+  "series": [
+    {
+      "company": "宽辅私募",
+      "strategy": "market_neutral",
+      "start_date": "2026-09-24"
+    },
+    {
+      "company": "平方和投资",
+      "strategy": "stock_long",
+      "start_date": "2026-09-04"
+    },
+    {
+      "company": "德远投资",
+      "strategy": "index_300",
+      "start_date": "2026-04-30"
+    },
+    {
+      "company": "海南盛丰私募",
+      "strategy": "stock_long",
+      "start_date": "2026-03-20"
+    },
+    {
+      "company": "海南远思私募",
+      "strategy": "market_neutral",
+      "start_date": "2026-03-20"
+    },
+    {
+      "company": "涵德投资",
+      "strategy": "stock_long",
+      "start_date": "2026-07-24"
+    },
+    {
+      "company": "玄信资产",
+      "strategy": "index_1000",
+      "start_date": "2026-06-26"
+    },
+    {
+      "company": "玄信资产",
+      "strategy": "index_2000",
+      "start_date": "2026-06-26"
+    },
+    {
+      "company": "玄信资产",
+      "strategy": "stock_long",
+      "start_date": "2026-06-05"
+    },
+    {
+      "company": "睿成私募",
+      "strategy": "index_300",
+      "start_date": "2026-09-18"
+    },
+    {
+      "company": "磐松资产",
+      "strategy": "index_1000",
+      "start_date": "2026-03-20"
+    },
+    {
+      "company": "磐松资产",
+      "strategy": "index_2000",
+      "start_date": "2026-03-13"
+    },
+    {
+      "company": "磐松资产",
+      "strategy": "index_300",
+      "start_date": "2026-03-20"
+    },
+    {
+      "company": "磐松资产",
+      "strategy": "index_500",
+      "start_date": "2026-03-20"
+    },
+    {
+      "company": "磐松资产",
+      "strategy": "index_a500",
+      "start_date": "2026-03-20"
+    },
+    {
+      "company": "磐松资产",
+      "strategy": "stock_long",
+      "start_date": "2026-03-20"
+    },
+    {
+      "company": "福克斯投资",
+      "strategy": "index_1000",
+      "start_date": "2026-03-20"
+    },
+    {
+      "company": "艳珍(北京)私募",
+      "strategy": "index_1000",
+      "start_date": "2026-03-20"
+    },
+    {
+      "company": "量派投资",
+      "strategy": "index_2000",
+      "start_date": "2026-04-24"
+    },
+    {
+      "company": "锦徽私募",
+      "strategy": "index_500",
+      "start_date": "2026-03-13"
+    },
+    {
+      "company": "鸣石基金",
+      "strategy": "stock_long",
+      "start_date": "2026-08-14"
+    }
+  ]
+}

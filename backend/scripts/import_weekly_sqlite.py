@@ -18,6 +18,11 @@ from datetime import date, datetime
 from pathlib import Path
 
 import openpyxl
+from nav_corrections import (
+    apply_nav_corrections,
+    create_correction_schema,
+    export_correction_audit,
+)
 
 DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"
 DB_PATH = DATA_DIR.parent / "cc_data.sqlite3"
@@ -45,6 +50,15 @@ COMPANY_NAME_NORMALIZE = {
     "嘉石大岩": "大岩资本",
     "海南进化论": "进化论资产",
     "衍盛私募": "衍盛资产",
+    "睿凝私募": "睿凝资本",
+    "橡木私募": "橡木资产",
+    "橡木资本": "橡木资产",
+    "海南香农私募": "香农投资",
+    "上海弈倍私募": "弈倍投资",
+    "牧鑫私募": "牧鑫资产",
+    "上海无涯私募": "无涯投资",
+    "共青城洺沣私募": "洺沣投资",
+    "衍合私募": "衍合投资",
     # 2026-0930 前后点睛将简称切换为工商全称,统一回库内既有名称,避免基金历史断裂
     "上海子午投资": "子午投资",
     "上海正合私募": "正合私募",
@@ -98,6 +112,7 @@ def create_schema(conn):
         CREATE INDEX IF NOT EXISTS idx_wp_strategy ON weekly_performances(record_date);
         CREATE INDEX IF NOT EXISTS idx_fund_strategy ON funds(strategy_type);
     """)
+    create_correction_schema(conn)
     conn.commit()
 
 
@@ -269,9 +284,15 @@ def parse_all_files(files):
             ws = wb[sheet_name]
 
             # Find header row
+            # 常规: B列'序号'; 退化(1012-1016 量化选股 sheet 序号表头误填为 0):
+            # C列'策略类型' + D列'基金管理人' 同行出现即认定表头
             header_row = None
             for row in ws.iter_rows(min_row=1, max_row=5, values_only=True):
                 if row[1] and '序号' in str(row[1]):
+                    header_row = row
+                    break
+                if len(row) > 3 and row[2] and '策略类型' in str(row[2]) \
+                        and row[3] and '基金管理人' in str(row[3]):
                     header_row = row
                     break
             if not header_row:
@@ -310,6 +331,9 @@ def parse_all_files(files):
                     col_map['max_drawdown'] = i
                 elif '成立以来夏普比率' in h or '夏普比率' in h:
                     col_map['sharpe'] = i
+            if 'rank' not in col_map and 'strategy' in col_map:
+                # 序号表头缺失时，序号列固定在策略类型左侧
+                col_map['rank'] = col_map['strategy'] - 1
 
             required_columns = {"rank", "company", "date", "weekly_return", "ytd_return"}
             missing_columns = sorted(required_columns - set(col_map))
@@ -445,6 +469,17 @@ def import_to_db(conn, all_records, company_set, fund_set):
             skipped += 1
             continue
 
+        # Preserve original Excel fields before applying user-approved NAV repairs.
+        cur.execute("""
+            INSERT INTO weekly_performance_sources
+                (fund_id, week_label, ytd_return, ytd_excess, ytd_drawdown)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(fund_id, week_label) DO UPDATE SET
+                ytd_return=excluded.ytd_return,
+                ytd_excess=excluded.ytd_excess,
+                ytd_drawdown=excluded.ytd_drawdown
+        """, (fund_id, week_label, ytd_return, ytd_excess, ytd_drawdown))
+
         cur.execute(
             "SELECT id FROM weekly_performances WHERE fund_id = ? AND week_label = ?",
             (fund_id, week_label)
@@ -495,6 +530,8 @@ def import_to_db(conn, all_records, company_set, fund_set):
     # Anchor every YTD series at the previous calendar year-end. The baseline
     # carries no weekly return and is excluded from weekly/report statistics.
     insert_year_start_baselines(conn, cur)
+
+    apply_nav_corrections(conn)
 
     # Compute excess for 量化选股 using 中证1000 as benchmark
     compute_stock_long_excess(conn, cur)
@@ -1009,6 +1046,8 @@ def main(argv=None):
     # Derived exports are generated only after the database has been published.
     published_conn = sqlite3.connect(str(DB_PATH))
     try:
+        export_correction_audit(
+            published_conn, DATA_DIR.parent / "output" / "nav_corrections_latest.json")
         build_time_series(published_conn)
     finally:
         published_conn.close()

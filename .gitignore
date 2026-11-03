@@ -48,6 +48,8 @@ data/~$*
 
 # Temp analysis output
 output/
+# Local audit evidence (archived from output/)
+/references/audits/
 
 # Private NAV operational data and generated backups
 Private_NAV/*.xlsx
@@ -60,6 +62,7 @@ NAV/**/fresh_env/
 
 # Local research materials (not for GitHub)
 点睛焱究所/
+慧客堂/
 市场报告/
 管理人/
 scripts/ima/cache/
