@@ -1,6 +1,6 @@
 # scripts/ima — 点睛焱究所知识库下载工具
 
-从点睛焱究所 IMA 知识库(`fgp_0fLfUt99hoCcbsW1OPPXIrezZEstzWpniCHhNR8=`)遍历、比对、下载文件到本地
+从点睛焱究所 IMA 知识库(`ima_kb_VdjmOGIJ`)遍历、比对、下载文件到本地
 `点睛焱究所/` 目录。进度与清单见项目根 `点睛.md`。
 
 ## 前置条件

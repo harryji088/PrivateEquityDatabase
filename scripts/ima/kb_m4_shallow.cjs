@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 
 const SKILL = process.env.IMA_SKILL_DIR || '/Users/harryji/.claude/skills/ima-skill';
-const KB = process.env.IMA_KB_ID || 'fgp_0fLfUt99hoCcbsW1OPPXIrezZEstzWpniCHhNR8=';
+const KB = process.env.IMA_KB_ID || 'ima_kb_VdjmOGIJ';
 const WEEKLY_FOLDER = 'folder_7354341090423503';
 process.env.IMA_SKILL_VERSION = process.env.IMA_SKILL_VERSION || '1.1.10';
 

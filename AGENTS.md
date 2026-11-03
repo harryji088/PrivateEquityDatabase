@@ -1,6 +1,6 @@
 # AGENTS.md
 
-本文件为 Codex (Codex.ai/code) 在本仓库中工作时提供指引。
+本文件是本仓库的唯一正式 Agent 规则源，适用于 Codex、Claude Code 及其他兼容工具。
 
 ## 项目概述
 
@@ -66,6 +66,14 @@ cd backend && python3 -m ruff check .
 
 `makeBenchSeries(bname, showSymbol)` 用于创建基准序列。基准数据为日频,但通过 `DATA.dates` 查表重采样为与产品记录日匹配的周度日期(数量随数据动态变化,当前 35 个)。图表 ①/⑤ 使用 `trigger:'axis'` 提示框(无需 symbol)。图表 ② 使用 `trigger:'item'`(需要 `showSymbol=true`,在基准上显示菱形标记)。
 
+看板核验约定：顶部概览使用最新报告日的同日样本，并显示“当期 / 历史产品”数量；
+历史排名保留停更产品但必须显示末次有效日期。数据周数和覆盖率排除 `BASELINE-*`；
+缺失周收益不按 0 参与排名，折线保留 null 断点。详情统计先对齐有效净值首末日期，
+单点区间不输出收益/回撤；超额区间端点缺失时不偷偷缩短区间。
+回撤矩阵的历史最大回撤与“最近两次当前回撤的变化”分开计算，超额/回撤差用百分点，
+绝对净值区间收益用比值。切换 tab 的事件处理器必须替换绑定，避免重复累积。
+`count_excess_conflicts` 只作一致性提示，首期以年初基线锚定；不得据此擅改原表累计超额口径。
+
 > 三个矩阵(⑥⑦⑧)共用冻结列机制 `fixStickyLeft(tableId, freezeCount)`:`#app` 初始为 `display:none`(密码遮罩),首测会量到零宽列、冻结列数错误,故用 `requestAnimationFrame` 重试到表格可见为止(⑥ 冻结 7 列 / ⑦⑧ 冻结 6 列)。涨跌色统一**中国习惯**:红 = 涨/正,绿 = 跌/负(`.nav-up` = 红 / `.nav-down` = 绿,`.tag.up`/`.tag.down` 同)。
 
 ### 关键数据模型(来自 SQLite)
@@ -83,6 +91,16 @@ benchmark_index_data: id, index_id → benchmark_index, trade_date, close_price
 
 累计净值 = `1.0 + ytd_return`(使用"今年以来收益率"列)。缺失的周度数据留空,不补 1.0。
 
+用户于 2026-10-20 授权修正已确认的净值/周收益冲突：`config/nav_corrections.json`
+列明 21 个管理人×策略及首个修正日期；此后连续报告期以原表周收益复利更新
+`ytd_return`。缺报不补造，跨缺口时用原表累计净值的区间比值衔接，并在审计表注明。
+Excel 正本不改；`weekly_performance_sources` 保留原表年内收益、超额和回撤，
+`nav_correction_audit` 与 `output/nav_corrections_latest.json` 保留逐期修正明细。
+审计报告、核对明细、Notebook 与验证脚本按日期归档至 `references/audits/YYYY-MM-DD/`；
+2026-10-20 的运行时修正明细也已移入该日归档，后续导入仍会在 `output/` 生成最新运行明细。
+增量导入也必须从原始字段重算，不能在已修正净值上重复叠加。修正同步更新年内回撤、
+累计几何超额与超额回撤；指增保留原表超额所隐含的基准尺度，量化选股仍用缓存基准重算。
+
 策略映射:
 ```
 量化选股 → stock_long, 市场中性 → market_neutral, 500指增 → index_500,
@@ -97,9 +115,12 @@ benchmark_index_data: id, index_id → benchmark_index, trade_date, close_price
 
 公司名规范化(`import_weekly_sqlite.py` 的 `COMPANY_NAME_NORMALIZE`,导入时统一混用名):
 ```
-嘉石大岩 → 大岩资本, 海南进化论 → 进化论资产, 衍盛私募 → 衍盛资产
+嘉石大岩 → 大岩资本, 海南进化论 → 进化论资产, 衍盛私募 → 衍盛资产,
+上海子午投资 → 子午投资, 上海正合私募 → 正合私募, 深圳德远投资 → 德远投资, 佳期投资 → 佳期私募
 ```
-> 导入是增量的(`CREATE TABLE IF NOT EXISTS` + `INSERT OR IGNORE`),所以**改了任何映射(策略/规模/公司名)都必须删库全量重建**,否则残留旧记录。
+> 后 4 组是点睛在 2026-0930 前后把简称换成工商全称造成的改名(月度榜/周报混用),统一回库内旧名,否则同一基金会裂成两条记录。**改了任何映射(策略/规模/公司名)后必须 `--full` 全量重建**:增量模式会先复制旧库再合并,旧基金行不会被清除(2026-10-16 实测)。
+
+**合成周 0924-0930**: 点睛在 0921-0924 与 0930-1009 之间未发布周报(缺 9/25、9/28-9/30)。已用月度榜 YTD@0930 ÷ 周报 YTD@0924 几何推导合成补齐(生成器 `backend/scripts/build_gap_week_0924_0930.py`,文件在正本量化股票目录,标题与"数据说明"sheet 标注合成属性,312/316 只,链式校验中位误差 0.33bp)。0930-1009 周报的"近一周"经基准反推精确对应 0930→1009,故该推导不会与相邻周重复计算。若点睛未来再发真实 0924-0930 周报,应删除合成文件并用真实数据重建。
 
 ### 数据处理流程
 
@@ -137,10 +158,10 @@ benchmark_index_data: id, index_id → benchmark_index, trade_date, close_price
 
 ### 点睛焱究所 IMA 知识库更新("更新点睛")
 
-周度 Excel 的正本来自 IMA"点睛焱究所"知识库(`fgp_0fLfUt99hoCcbsW1OPPXIrezZEstzWpniCHhNR8=`)。"更新点睛"= 检查该知识库有无新内容并下载到本地 `点睛焱究所/`。工具在 `scripts/ima/`(`kb_walk.cjs` 遍历 / `kb_download.sh` 下载 / `kb_sync.sh` 比对),凭证在 `~/.config/ima/{client_id,api_key}`,9 个模块的 folder_id 表与已知坑见 `scripts/ima/README.md`。
+周度 Excel 的正本来自 IMA"点睛焱究所"知识库(`ima_kb_VdjmOGIJ`)。"更新点睛"= 检查该知识库有无新内容并下载到本地 `点睛焱究所/`。工具在 `scripts/ima/`(`kb_walk.cjs` 遍历 / `kb_download.sh` 下载 / `kb_sync.sh` 比对),凭证在 `~/.config/ima/{client_id,api_key}`,9 个模块的 folder_id 表与已知坑见 `scripts/ima/README.md`。
 
 **检查策略(差异化)**:
-- **模块4"周度业绩排名"**(root `folder_7352341879618812`,周度子夹 `folder_7354341090423503`):只列**顶层**看有无新周文件夹(如 `0803-0807`)出现,**不递归遍历** `2025/` 等历史子夹;发现新周后再下钻该周文件夹取 4 份策略 Excel,分别落到 `点睛焱究所/4.../周度业绩/2026/{量化股票,主观多头,CTA,宏观}/`。
+- **模块4"周度业绩排名"**(root `folder_7352341879618812`,周度子夹 `folder_7354341090423503`):只列**顶层**看有无新周文件夹(如 `0803-0807`)出现,**不递归遍历** `2025/` 等历史子夹;发现新周后再下钻该周文件夹取 4 份策略 Excel,分别落到 `点睛焱究所/4.../周度业绩/2026/{量化股票,主观多头,CTA,宏观}/`。顶层还会出现**月区间文件夹**(全策略月度业绩榜,标题同为 `MMDD-MMDD` 但跨度 ~1 个月,如 `0831-0930`):不是周,`kb_sync.sh` 按跨度 ≤20 天过滤;其内文件 `kb_download_m4.sh` 不适用,需手动下载落到 `点睛焱究所/4.../业绩排名(月度)/`。
 - **其余 8 模块**:常规全量递归比对(扁平,安全)。
 - 原因:全量递归模块4历史归档树极易耗尽 `get_knowledge_list` 日限额 `220021`(跨天才重置);浅层 1-2 次 API 即可发现新周。"只看顶层"**仅限模块4**。
 

@@ -17,7 +17,7 @@ const fs = require('fs');
 const path = require('path');
 
 const SKILL = process.env.IMA_SKILL_DIR || '/Users/harryji/.claude/skills/ima-skill';
-const KB = process.env.IMA_KB_ID || 'fgp_0fLfUt99hoCcbsW1OPPXIrezZEstzWpniCHhNR8=';
+const KB = process.env.IMA_KB_ID || 'ima_kb_VdjmOGIJ';
 process.env.IMA_SKILL_VERSION = process.env.IMA_SKILL_VERSION || '1.1.10';
 
 // Parse args: folder_id is the one that doesn't start with --
