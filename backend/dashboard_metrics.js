@@ -10,9 +10,23 @@ const DashboardMetrics = (() => {
     return end / start - 1;
   }
 
+  function latestObservation(values, dates) {
+    for (let index = values.length - 1; index >= 0; index -= 1) {
+      if (isFiniteNumber(values[index])) {
+        return {value: values[index], date: dates[index], index};
+      }
+    }
+    return null;
+  }
+
+  function realObservationCount(values, weekLabels) {
+    return values.filter((value, index) => (
+      isFiniteNumber(value) && !weekLabels[index].startsWith("BASELINE-")
+    )).length;
+  }
+
   function calculate(navs, cumulativeExcess, weeklyReturns, startDate, endDate) {
     const validNavs = navs.filter(isFiniteNumber);
-    const validExcess = cumulativeExcess.filter(isFiniteNumber);
     const returns = weeklyReturns.filter(isFiniteNumber);
     const elapsedDays = (
       new Date(`${endDate}T00:00:00Z`) - new Date(`${startDate}T00:00:00Z`)
@@ -21,8 +35,10 @@ const DashboardMetrics = (() => {
     const totalReturn = validNavs.length >= 2
       ? geometricReturn(validNavs[0], validNavs[validNavs.length - 1])
       : null;
-    const excessReturn = validExcess.length >= 2
-      ? geometricReturn(1 + validExcess[0], 1 + validExcess[validExcess.length - 1])
+    const excessReturn = cumulativeExcess.length >= 2
+      && isFiniteNumber(cumulativeExcess[0])
+      && isFiniteNumber(cumulativeExcess[cumulativeExcess.length - 1])
+      ? geometricReturn(1 + cumulativeExcess[0], 1 + cumulativeExcess[cumulativeExcess.length - 1])
       : null;
     const annualizedReturn = totalReturn !== null && elapsedDays > 0
       ? Math.pow(1 + totalReturn, 365.25 / elapsedDays) - 1
@@ -44,7 +60,7 @@ const DashboardMetrics = (() => {
 
     let peak = -Infinity;
     let maxDrawdown = null;
-    validNavs.forEach((nav) => {
+    (validNavs.length >= 2 ? validNavs : []).forEach((nav) => {
       peak = Math.max(peak, nav);
       const drawdown = nav / peak - 1;
       maxDrawdown = maxDrawdown === null ? drawdown : Math.min(maxDrawdown, drawdown);
@@ -68,7 +84,10 @@ const DashboardMetrics = (() => {
     let peakNav = -Infinity;
     const result = [];
     cumulativeExcess.forEach((value, index) => {
-      if (!isFiniteNumber(value) || 1 + value <= 0) return;
+      if (!isFiniteNumber(value) || 1 + value <= 0) {
+        result.push([dates[index].slice(5), null]);
+        return;
+      }
       const nav = 1 + value;
       peakNav = Math.max(peakNav, nav);
       result.push([dates[index].slice(5), (nav / peakNav - 1) * 100]);
@@ -76,7 +95,10 @@ const DashboardMetrics = (() => {
     return result;
   }
 
-  return {calculate, excessDrawdownSeries, geometricReturn, isFiniteNumber};
+  return {
+    calculate, excessDrawdownSeries, geometricReturn, isFiniteNumber,
+    latestObservation, realObservationCount,
+  };
 })();
 
 if (typeof module !== "undefined" && module.exports) {

@@ -193,6 +193,7 @@ def build_data_set(cur, cfg):
             JOIN funds f ON f.id = wp.fund_id
             JOIN fund_companies fc ON fc.id = f.company_id
             WHERE wp.week_label = ? {cfg["weekly_where"]}
+              AND wp.{cfg["weekly_fields"][0]} IS NOT NULL
             ORDER BY wp.{cfg["weekly_order_field"]} DESC
         """, (wl,))
         week_records = []
@@ -260,6 +261,30 @@ def build_excess_dd_data(cur):
     return build_data_set(cur, EXCESS_DD_CFG)
 
 
+def count_excess_conflicts(cur):
+    """Flag raw/derived excess inconsistencies without selecting a replacement basis."""
+    dates = [row[0] for row in cur.execute(
+        "SELECT DISTINCT record_date FROM weekly_performances "
+        "ORDER BY record_date")]
+    positions = {date: index for index, date in enumerate(dates)}
+    previous = {}
+    conflicts = 0
+    for fid, date, cumulative, weekly in cur.execute(
+        "SELECT fund_id, record_date, ytd_excess, weekly_excess "
+        "FROM weekly_performances "
+        "ORDER BY fund_id, record_date"):
+        if cumulative is None:
+            continue
+        prior = previous.get(fid)
+        if prior and weekly is not None and 1.0 + prior[1] > 0:
+            if positions[date] - positions[prior[0]] == 1:
+                implied = (1.0 + cumulative) / (1.0 + prior[1]) - 1.0
+                if abs(implied - weekly) > 0.005:
+                    conflicts += 1
+        previous[fid] = date, cumulative
+    return conflicts
+
+
 def atomic_write_text(path, content):
     """Write a generated artifact fully before replacing the visible file."""
     target = Path(path)
@@ -287,6 +312,14 @@ def main():
     abs_data = build_abs_data(cur)
     excess_data = build_excess_data(cur)
     excess_dd_data = build_excess_dd_data(cur)
+    correction_table = cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nav_correction_audit'").fetchone()
+    correction_count = cur.execute("SELECT count(*) FROM nav_correction_audit").fetchone()[0] if correction_table else 0
+    excess_conflict_count = count_excess_conflicts(cur)
+    quality_note = (
+        f"<p style=\"color:var(--accent);font-size:12px\">历史累计超额与原表周超额有"
+        f"{excess_conflict_count}处相邻期冲突（差异超过0.5个百分点），相关超额排名和回撤需结合原表核对。</p>"
+        if excess_conflict_count else ""
+    )
     conn.close()
 
     manifest_summary = None
@@ -309,6 +342,8 @@ def main():
         "performance_last": abs_data["dates"][-1],
         "benchmark_coverage": benchmark_coverage,
         "input_manifest": manifest_summary,
+        "nav_correction_records": correction_count,
+        "excess_conflict_records": excess_conflict_count,
     }
     for dataset in (abs_data, excess_data, excess_dd_data):
         dataset["dataVersion"] = version_info
@@ -530,6 +565,8 @@ body.light .rank-table th{{background:#f0f5ff}}
   <button class="tab-btn" id="tabExc" onclick="switchTab('excess')">📊 超额收益</button>
   <button class="tab-btn" id="tabDD" onclick="switchTab('excess_dd')">📉 超额回撤</button>
 </div>
+<p style="color:var(--text-secondary);font-size:12px">顶部指标统一使用{abs_data['dates'][-1]}当期样本；历史排名保留停更记录。累计净值含{correction_count}条已确认的周收益修正。</p>
+{quality_note}
 <div class="summary">
 <div class="card"><div class="val" id="totalFunds">-</div><div class="lbl" id="lblTotalFunds">产品总数</div></div>
 <div class="card"><div class="val" id="avgNav">-</div><div class="lbl" id="lblAvgNav">平均累计净值</div></div>
@@ -537,14 +574,14 @@ body.light .rank-table th{{background:#f0f5ff}}
 <div class="card"><div class="val" id="upPct">-</div><div class="lbl" id="lblUpPct">正收益占比</div></div>
 <div class="card"><div class="val" id="dataWeeks">-</div><div class="lbl">数据周数</div></div>
 </div>
-<div class="panel"><h2 id="hdr-strategy">① 策略走势 + 基准指数</h2><div class="chart" id="chartStrategy"></div></div>
-<div class="panel"><h2 id="hdr-grid">② 策略净值对比</h2><div class="toolbar"><label>策略</label><select id="gridStrategy"><option value="">请选择</option></select><label>规模</label><select id="gridSize"><option value="all">全部规模</option></select><label id="lblGridBench">基准线</label><select id="gridBench" style="width:140px;"><option value="">无基准线</option></select><input type="text" id="gridSearch" placeholder="搜索管理人..." style="width:150px;"><span style="color:#888;font-size:12px" id="gridCount"></span></div><div class="chart" id="chartGrid"></div></div>
+<div class="panel"><h2 id="hdr-strategy">① 策略走势 + 基准指数</h2><p style="color:var(--text-secondary);font-size:12px">每周可用产品的等权均值，样本随周变化；不代表固定组合收益。</p><div class="chart" id="chartStrategy"></div></div>
+<div class="panel"><h2 id="hdr-grid">② 策略净值对比</h2><p style="color:var(--text-secondary);font-size:12px">含停更产品，按各自末次有效值展示前30只；空缺表示当周未披露。</p><div class="toolbar"><label>策略</label><select id="gridStrategy"><option value="">请选择</option></select><label>规模</label><select id="gridSize"><option value="all">全部规模</option></select><label id="lblGridBench">基准线</label><select id="gridBench" style="width:140px;"><option value="">无基准线</option></select><input type="text" id="gridSearch" placeholder="搜索管理人..." style="width:150px;"><span style="color:#888;font-size:12px" id="gridCount"></span></div><div class="chart" id="chartGrid"></div></div>
 <div class="panel" id="panelWR"><h2 id="hdr-wr">③ 周度收益排名</h2><div class="toolbar"><label>周</label><select id="wrWeek"></select><label>策略</label><select id="wrStrategy"><option value="all">全部策略</option></select><label>规模</label><select id="wrSize"><option value="all">全部规模</option></select><input type="text" id="wrSearch" placeholder="搜索管理人..." style="width:150px;"><span style="color:#888;font-size:12px" id="wrCount"></span></div><div style="overflow-x:auto;max-height:600px;overflow-y:auto;"><table class="rank-table" id="tableWR"><thead></thead><tbody></tbody></table></div></div>
-<div class="panel"><h2 id="hdr-ytd">④ 今年以来收益排名</h2><div class="toolbar"><label>策略</label><select id="ytdStrategy"><option value="all">全部策略</option></select><label>规模</label><select id="ytdSize"><option value="all">全部规模</option></select><input type="text" id="ytdSearch" placeholder="搜索管理人..." style="width:150px;"><span style="color:#888;font-size:12px" id="ytdCount"></span></div><div style="overflow-x:auto;max-height:600px;overflow-y:auto;"><table class="rank-table" id="tableYTD"><thead></thead><tbody></tbody></table></div></div>
+<div class="panel"><h2 id="hdr-ytd">④ 今年以来收益排名</h2><p style="color:var(--text-secondary);font-size:12px">按各产品末次有效记录排序，含停更产品；跨日期名次不宜直接比较。</p><div class="toolbar"><label>策略</label><select id="ytdStrategy"><option value="all">全部策略</option></select><label>规模</label><select id="ytdSize"><option value="all">全部规模</option></select><input type="text" id="ytdSearch" placeholder="搜索管理人..." style="width:150px;"><span style="color:#888;font-size:12px" id="ytdCount"></span></div><div style="overflow-x:auto;max-height:600px;overflow-y:auto;"><table class="rank-table" id="tableYTD"><thead></thead><tbody></tbody></table></div></div>
 <div class="panel"><h2 id="hdr-fund">⑤ 单基金对比</h2><div class="toolbar"><label>策略</label><select id="filterStrategy"><option value="all">全部策略</option></select><label>基金</label><select id="pickerFund" style="width:300px;"></select><button onclick="window.addLine()" style="padding:4px 12px;">+对比</button><button onclick="window.clearLines()" style="padding:4px 12px;">清除</button><label id="lblFundBench">基准线</label><select id="fundBench" style="width:140px;"><option value="">无基准线</option></select></div><div class="chart" id="chartFund"></div></div>
-<div class="panel"><h2 id="hdr-matrix">⑥ 累计净值排名矩阵</h2><div class="toolbar"><label>策略</label><select id="filterRankStrategy"><option value="all">全部策略</option></select><label>规模</label><select id="filterRankSize"><option value="all">全部规模</option></select><input type="text" id="searchRank" placeholder="搜索管理人..." style="width:180px;"></div><div style="overflow-x:auto;max-height:600px;overflow-y:auto;"><table class="rank-table" id="tableRank"><thead></thead><tbody></tbody></table></div></div>
-<div class="panel" id="panelRankMatrix"><h2 id="hdr-rankmatrix">⑦ 收益排名矩阵</h2><div class="toolbar"><label>策略</label><select id="rankMatrixStrategy"><option value="all">全部策略</option></select><label>规模</label><select id="rankMatrixSize"><option value="all">全部规模</option></select><input type="text" id="rankMatrixSearch" placeholder="搜索管理人..." style="width:150px;"><span style="color:#888;font-size:12px" id="rankMatrixCount"></span></div><div style="overflow-x:auto;max-height:600px;overflow-y:auto;"><table class="rank-table" id="tableRankMatrix"><thead></thead><tbody></tbody></table></div></div>
-<div class="panel" id="panelExcessMatrix" style="display:none;"><h2>⑧ 周超额分析矩阵</h2><div class="toolbar"><label>策略</label><select id="excessMatrixStrategy"><option value="all">全部策略</option></select><label>规模</label><select id="excessMatrixSize"><option value="all">全部规模</option></select><input type="text" id="excessMatrixSearch" placeholder="搜索管理人..." style="width:150px;"><span style="color:#888;font-size:12px" id="excessMatrixCount"></span></div><div style="overflow-x:auto;max-height:600px;overflow-y:auto;"><table class="rank-table" id="tableExcessMatrix"><thead></thead><tbody></tbody></table></div></div>
+<div class="panel"><h2 id="hdr-matrix">⑥ 累计净值排名矩阵</h2><p style="color:var(--text-secondary);font-size:12px">按各产品末次有效记录排序，含停更产品；跨日期名次不宜直接比较。</p><div class="toolbar"><label>策略</label><select id="filterRankStrategy"><option value="all">全部策略</option></select><label>规模</label><select id="filterRankSize"><option value="all">全部规模</option></select><input type="text" id="searchRank" placeholder="搜索管理人..." style="width:180px;"></div><div style="overflow-x:auto;max-height:600px;overflow-y:auto;"><table class="rank-table" id="tableRank"><thead></thead><tbody></tbody></table></div></div>
+<div class="panel" id="panelRankMatrix"><h2 id="hdr-rankmatrix">⑦ 收益排名矩阵</h2><p style="color:var(--text-secondary);font-size:12px">各周名次为当周同策略内排名，规模筛选仅筛选展示；含停更产品，跨日期名次不宜直接比较。</p><div class="toolbar"><label>策略</label><select id="rankMatrixStrategy"><option value="all">全部策略</option></select><label>规模</label><select id="rankMatrixSize"><option value="all">全部规模</option></select><input type="text" id="rankMatrixSearch" placeholder="搜索管理人..." style="width:150px;"><span style="color:#888;font-size:12px" id="rankMatrixCount"></span></div><div style="overflow-x:auto;max-height:600px;overflow-y:auto;"><table class="rank-table" id="tableRankMatrix"><thead></thead><tbody></tbody></table></div></div>
+<div class="panel" id="panelExcessMatrix" style="display:none;"><h2>⑧ 周超额分析矩阵</h2><p style="color:var(--text-secondary);font-size:12px">按有效披露周计算胜率；请结合正超额周的样本量比较，短样本胜率不代表稳定性。</p><div class="toolbar"><label>策略</label><select id="excessMatrixStrategy"><option value="all">全部策略</option></select><label>规模</label><select id="excessMatrixSize"><option value="all">全部规模</option></select><input type="text" id="excessMatrixSearch" placeholder="搜索管理人..." style="width:150px;"><span style="color:#888;font-size:12px" id="excessMatrixCount"></span></div><div style="overflow-x:auto;max-height:600px;overflow-y:auto;"><table class="rank-table" id="tableExcessMatrix"><thead></thead><tbody></tbody></table></div></div>
 <script>
 var ABS_DATA = {abs_json};
 var EXCESS_DATA = {exc_json};
@@ -635,7 +672,7 @@ function initAll() {{
 
   // Update section headers for abs vs excess mode
   document.getElementById('hdr-strategy').textContent = IS_EXCESS_DD ? '① 超额回撤走势' : (IS_EXCESS ? '① 策略超额走势' : '① 策略走势 + 基准指数');
-  document.getElementById('hdr-grid').textContent = IS_EXCESS_DD ? '② 产品超额回撤对比' : (IS_EXCESS ? '② 产品超额净值对比' : '② 策略净值对比');
+  document.getElementById('hdr-grid').textContent = IS_EXCESS_DD ? '② 产品超额回撤对比' : (IS_EXCESS ? '② 产品累计超额对比' : '② 策略净值对比');
   document.getElementById('hdr-wr').textContent = IS_EXCESS ? '③ 周度超额收益排名' : '③ 周度收益排名';
   document.getElementById('hdr-ytd').textContent = IS_EXCESS_DD ? '③ 今年以来最大超额回撤排名' : (IS_EXCESS ? '④ 今年以来超额排名' : '④ 今年以来收益排名');
   document.getElementById('hdr-fund').textContent = IS_EXCESS_DD ? '④ 单基金对比' : (IS_EXCESS ? '⑤ 单基金对比' : '⑤ 单基金对比');
@@ -643,9 +680,9 @@ function initAll() {{
   document.getElementById('hdr-rankmatrix').textContent = IS_EXCESS_DD ? '⑥ 超额回撤排名' : (IS_EXCESS ? '⑦ 超额收益排名矩阵' : '⑦ 收益排名矩阵');
 
   // Update summary card labels for drawdown mode
-  document.getElementById('lblAvgNav').textContent = IS_EXCESS_DD ? '平均超额回撤' : (IS_EXCESS ? '平均超额净值' : '平均累计净值');
-  document.getElementById('lblBestNav').textContent = IS_EXCESS_DD ? '最小超额回撤' : (IS_EXCESS ? '最高超额净值' : '最高累计净值');
-  document.getElementById('lblUpPct').textContent = IS_EXCESS_DD ? '峰值占比' : (IS_EXCESS ? '正超额占比' : '正收益占比');
+  document.getElementById('lblAvgNav').textContent = IS_EXCESS_DD ? '当期平均超额回撤' : (IS_EXCESS ? '当期平均超额净值' : '当期平均累计净值');
+  document.getElementById('lblBestNav').textContent = IS_EXCESS_DD ? '当期最小超额回撤' : (IS_EXCESS ? '当期最高超额净值' : '当期最高累计净值');
+  document.getElementById('lblUpPct').textContent = IS_EXCESS_DD ? '当期峰值占比' : (IS_EXCESS ? '当期正超额占比' : '当期正收益占比');
 
   // Strategy dropdowns
   ['filterStrategy','filterRankStrategy','gridStrategy','wrStrategy','ytdStrategy','rankMatrixStrategy','excessMatrixStrategy'].forEach(function(id) {{
@@ -662,8 +699,9 @@ function initAll() {{
   }}
 
   // Summary cards
-  var finals = []; DATA.funds.forEach(function(f){{var arr=IS_EXCESS_DD?f.excesses:f.navs,v=arr.filter(function(n){{return n!==null;}});if(v.length)finals.push(v[v.length-1]);}});
-  document.getElementById('totalFunds').textContent = DATA.funds.length;
+  var finals = []; DATA.funds.forEach(function(f){{var arr=IS_EXCESS_DD?f.excesses:f.navs,v=arr[DATA.dates.length-1];if(DashboardMetrics.isFiniteNumber(v))finals.push(v);}});
+  document.getElementById('totalFunds').textContent = finals.length+' / '+DATA.funds.length;
+  document.getElementById('lblTotalFunds').textContent = '当期 / 历史产品';
   if(IS_EXCESS_DD){{
     document.getElementById('avgNav').textContent = (finals.reduce(function(a,b){{return a+b;}},0)/finals.length*100).toFixed(2)+'%';
     document.getElementById('bestNav').textContent = (Math.max.apply(null,finals)*100).toFixed(2)+'%';
@@ -673,13 +711,13 @@ function initAll() {{
     document.getElementById('bestNav').textContent = Math.max.apply(null,finals).toFixed(4);
     document.getElementById('upPct').textContent = (finals.filter(function(v){{return v>1;}}).length/finals.length*100).toFixed(0)+'%';
   }}
-  document.getElementById('dataWeeks').textContent = DATA.dates.length;
+  document.getElementById('dataWeeks').textContent = realWeekCount();
 
   // 1. Strategy chart
   cS = echarts.init(document.getElementById('chartStrategy'));
   var sSeries=[], ci=0;
   Object.keys(DATA.avgNavs).forEach(function(s) {{
-    var d=[]; DATA.avgNavs[s].forEach(function(n,j){{if(n!==null)d.push([dates[j], IS_EXCESS ? n-1.0 : n]);}});
+    var d=[]; DATA.avgNavs[s].forEach(function(n,j){{d.push([dates[j], n===null?null:(IS_EXCESS ? n-1.0 : n)]);}});
     sSeries.push({{name:s,type:'line',data:d,smooth:true,symbol:'circle',symbolSize:3,lineStyle:{{width:2,color:COLORS[ci%COLORS.length]}},itemStyle:{{color:COLORS[ci%COLORS.length]}}}});
     ci++;
   }});
@@ -703,18 +741,17 @@ function initAll() {{
   }}
   function updateGridSizes() {{
     var strat=document.getElementById('gridStrategy').value, sel=document.getElementById('gridSize');
-    sel.innerHTML='<option value="all">全部规模</option>';
-    if(strat&&DATA.strategySizes[strat]){{DATA.strategySizes[strat].forEach(function(sz){{sel.innerHTML+='<option value="'+sz+'">'+sz+'</option>';}});}}
+    syncSizeDropdown(sel, strat, '');
     drawGridChart();
   }}
   function drawGridChart() {{
     var strat=document.getElementById('gridStrategy').value, size=document.getElementById('gridSize').value, bench=document.getElementById('gridBench').value, search=document.getElementById('gridSearch').value.toLowerCase(), countEl=document.getElementById('gridCount');
     if(!strat){{cG.setOption({{title:{{text:'请选择策略',left:'center',top:'center'}}}},true);countEl.textContent='';return;}}
     var matched=DATA.funds.filter(function(f){{return f.strategy===strat&&(size==='all'||f.size===size)&&(!search||f.company.toLowerCase().indexOf(search)>=0);}});
-    if(IS_EXCESS){{matched.sort(function(a,b){{var va=a.excesses.filter(function(n){{return n!==null;}}),vb=b.excesses.filter(function(n){{return n!==null;}});return (vb[vb.length-1]||-999)-(va[va.length-1]||-999);}});}}
+    if(IS_EXCESS){{matched.sort(function(a,b){{var va=a.excesses.filter(function(n){{return n!==null;}}),vb=b.excesses.filter(function(n){{return n!==null;}});return (vb.length?vb[vb.length-1]:-Infinity)-(va.length?va[va.length-1]:-Infinity);}});}}
     else{{matched.sort(function(a,b){{var va=a.navs.filter(function(n){{return n!==null;}}),vb=b.navs.filter(function(n){{return n!==null;}});return (vb[vb.length-1]||0)-(va[va.length-1]||0);}});}}
     countEl.textContent=matched.length+' 只'; var display=matched.slice(0,30), series=[];
-    display.forEach(function(f,i){{var arr=IS_EXCESS?f.excesses:f.navs, d=[];arr.forEach(function(n,j){{if(n!==null)d.push([dates[j],n]);}});series.push({{name:f.company+' ['+f.size+']',type:'line',data:d,smooth:true,symbol:'circle',symbolSize:3,lineStyle:{{width:1.5,color:COLORS[i%COLORS.length]}},itemStyle:{{color:COLORS[i%COLORS.length]}},emphasis:{{focus:'series',lineStyle:{{width:3}},symbolSize:6}}}});}});
+    display.forEach(function(f,i){{var arr=IS_EXCESS?f.excesses:f.navs, d=[];arr.forEach(function(n,j){{d.push([dates[j],n]);}});series.push({{name:f.company+' ['+f.size+']',type:'line',data:d,smooth:true,symbol:'circle',symbolSize:3,lineStyle:{{width:1.5,color:COLORS[i%COLORS.length]}},itemStyle:{{color:COLORS[i%COLORS.length]}},emphasis:{{focus:'series',lineStyle:{{width:3}},symbolSize:6}}}});}});
     if(bench&&!IS_EXCESS){{ var bs = makeBenchSeries(bench, true); if(bs) series.push(bs); }}
     var ttf=IS_EXCESS_DD?function(p){{return '<b>'+p.seriesName+'</b><br/>'+p.value[0]+'<br/>超额回撤: <b>'+(p.value[1]*100).toFixed(2)+'%</b>';}}:(IS_EXCESS?function(p){{return '<b>'+p.seriesName+'</b><br/>'+p.value[0]+'<br/>超额收益: <b>'+(p.value[1]*100).toFixed(2)+'%</b>';}}:function(p){{return '<b>'+p.seriesName+'</b><br/>'+p.value[0]+'<br/>净值: <b>'+p.value[1].toFixed(4)+'</b>';}});
     var yaf=IS_EXCESS?function(v){{return (v*100).toFixed(1)+'%';}}:function(v){{return v.toFixed(3);}};
@@ -725,7 +762,7 @@ function initAll() {{
   // 3. Weekly ranking
   var wrWeekSel=document.getElementById('wrWeek');
   wrWeekSel.innerHTML = '';
-  DATA.weekLabels.forEach(function(wl){{var info=DATA.weekInfo[wl]||wl;wrWeekSel.innerHTML+='<option value="'+wl+'">'+wl+' ('+info+')</option>';}});
+  DATA.weekLabels.filter(function(wl){{return !wl.startsWith('BASELINE-');}}).forEach(function(wl){{var info=DATA.weekInfo[wl]||wl;wrWeekSel.innerHTML+='<option value="'+wl+'">'+wl+' ('+info+')</option>';}});
   wrWeekSel.value=DATA.weekLabels[DATA.weekLabels.length-1];
   function updateWRTable() {{
     var week=document.getElementById('wrWeek').value, strat=document.getElementById('wrStrategy').value, size=document.getElementById('wrSize').value, search=document.getElementById('wrSearch').value.toLowerCase(), countEl=document.getElementById('wrCount');
@@ -754,14 +791,14 @@ function initAll() {{
     var filtered=DATA.funds.filter(function(f){{if(strat!=='all'&&f.strategy!==strat)return false;if(size!=='all'&&f.size!==size)return false;if(search&&f.company.toLowerCase().indexOf(search)<0)return false;return true;}});
     if(IS_EXCESS_DD){{
       // Drawdown mode: rank by worst (most negative) excess drawdown
-      var rows=filtered.map(function(f){{var v=f.excesses.filter(function(n){{return n!==null;}});var worst=v.length?Math.min.apply(null,v):null,cur=v.length?v[v.length-1]:null;return{{company:f.company,strategy:f.strategy,size:f.size,worst:worst,current:cur,weeks:v.length}};}}).filter(function(r){{return r.worst!==null;}}).sort(function(a,b){{return b.worst-a.worst;}});
+      var rows=filtered.map(function(f){{var v=f.excesses.filter(function(n){{return n!==null;}});var worst=v.length?Math.min.apply(null,v):null,cur=v.length?v[v.length-1]:null;return{{company:f.company,strategy:f.strategy,size:f.size,worst:worst,current:cur,date:latestDate(f.excesses),weeks:DashboardMetrics.realObservationCount(f.excesses,DATA.weekLabels)}};}}).filter(function(r){{return r.worst!==null;}}).sort(function(a,b){{return b.worst-a.worst;}});
       var n=rows.length;rows.forEach(function(r,i){{r.pct=n>1?Math.round((n-i)/n*100):100;}}); countEl.textContent=n+' 条';
       var maxAbs=0;rows.forEach(function(r){{maxAbs=Math.max(maxAbs,Math.abs(r.worst));}});
       document.querySelector('#tableYTD thead').innerHTML='<tr><th>排名</th><th>管理人</th><th>策略</th><th>规模</th><th>最大超额回撤</th><th>当前回撤</th><th>回撤柱</th><th>分位</th><th>覆盖</th></tr>';
-      var tbody='';rows.forEach(function(r,i){{var worstPct=(r.worst*100).toFixed(2),curPct=r.current!==null?(r.current*100).toFixed(2):'-',barW=maxAbs>0?Math.abs(r.worst)/maxAbs*100:100;tbody+='<tr><td><b>'+(i+1)+'</b></td><td>'+fundLink(r.company,r.strategy)+'</td><td>'+r.strategy+'</td><td>'+r.size+'</td><td class="nav-down">'+worstPct+'%</td><td class="'+(r.current===0?'nav-up':'nav-down')+'">'+curPct+'%</td><td style="width:120px;"><span style="display:inline-block;width:'+barW+'%;height:12px;background:#e74c3c;border-radius:3px;vertical-align:middle;"></span></td><td>'+r.pct+'%</td><td>'+r.weeks+'/'+DATA.dates.length+'</td></tr>';}});
+      var tbody='';rows.forEach(function(r,i){{var worstPct=(r.worst*100).toFixed(2),curPct=r.current!==null?(r.current*100).toFixed(2):'-',barW=maxAbs>0?Math.abs(r.worst)/maxAbs*100:100;tbody+='<tr><td><b>'+(i+1)+'</b></td><td>'+fundLink(r.company,r.strategy)+'</td><td>'+r.strategy+'</td><td>'+r.size+'</td><td class="nav-down">'+worstPct+'%'+dateNote(r.date)+'</td><td class="'+(r.current===0?'nav-up':'nav-down')+'">'+curPct+'%</td><td style="width:120px;"><span style="display:inline-block;width:'+barW+'%;height:12px;background:#e74c3c;border-radius:3px;vertical-align:middle;"></span></td><td>'+r.pct+'%</td><td>'+r.weeks+'/'+realWeekCount()+'</td></tr>';}});
       document.querySelector('#tableYTD tbody').innerHTML=tbody;
     }}else{{
-      var rows=filtered.map(function(f){{var v=f.navs.filter(function(n){{return n!==null;}});var latest=v.length?v[v.length-1]:null;return{{company:f.company,strategy:f.strategy,size:f.size,nav:latest,ytd:latest!==null?latest-1:null,first:v.length?v[0]:null,weeks:v.length}};}}).filter(function(r){{return r.nav!==null;}}).sort(function(a,b){{return b.nav-a.nav;}});
+      var rows=filtered.map(function(f){{var v=f.navs.filter(function(n){{return n!==null;}});var latest=v.length?v[v.length-1]:null;return{{company:f.company,strategy:f.strategy,size:f.size,nav:latest,ytd:latest!==null?latest-1:null,first:v.length?v[0]:null,date:latestDate(f.navs),weeks:DashboardMetrics.realObservationCount(f.navs,DATA.weekLabels)}};}}).filter(function(r){{return r.nav!==null;}}).sort(function(a,b){{return b.nav-a.nav;}});
       var n=rows.length;rows.forEach(function(r,i){{r.pct=n>1?Math.round((n-i)/n*100):100;}}); countEl.textContent=n+' 条';
       var maxAbs=0;rows.forEach(function(r){{maxAbs=Math.max(maxAbs,Math.abs(r.ytd));}});
       if (IS_EXCESS) {{
@@ -769,7 +806,7 @@ function initAll() {{
       }} else {{
         document.querySelector('#tableYTD thead').innerHTML='<tr><th>排名</th><th>管理人</th><th>策略</th><th>规模</th><th>累计净值</th><th>YTD收益</th><th>收益柱</th><th>分位</th><th>覆盖</th></tr>';
       }}
-      var tbody='';rows.forEach(function(r,i){{var ytdPct=(r.ytd*100).toFixed(2),isUp=r.ytd>=0,cls=isUp?'nav-up':'nav-down',barW=maxAbs>0?Math.abs(r.ytd)/maxAbs*100:100,barColor=isUp?'#e74c3c':'#27ae60';tbody+='<tr><td><b>'+(i+1)+'</b></td><td>'+fundLink(r.company,r.strategy)+'</td><td>'+r.strategy+'</td><td>'+r.size+'</td><td class="'+cls+'">'+r.nav.toFixed(4)+'</td><td class="'+cls+'">'+(isUp?'+':'')+ytdPct+'%</td><td style="width:120px;"><span style="display:inline-block;width:'+barW+'%;height:12px;background:'+barColor+';border-radius:3px;vertical-align:middle;"></span></td><td>'+r.pct+'%</td><td>'+r.weeks+'/'+DATA.dates.length+'</td></tr>';}});
+      var tbody='';rows.forEach(function(r,i){{var ytdPct=(r.ytd*100).toFixed(2),isUp=r.ytd>=0,cls=isUp?'nav-up':'nav-down',barW=maxAbs>0?Math.abs(r.ytd)/maxAbs*100:100,barColor=isUp?'#e74c3c':'#27ae60';tbody+='<tr><td><b>'+(i+1)+'</b></td><td>'+fundLink(r.company,r.strategy)+'</td><td>'+r.strategy+'</td><td>'+r.size+'</td><td class="'+cls+'">'+r.nav.toFixed(4)+dateNote(r.date)+'</td><td class="'+cls+'">'+(isUp?'+':'')+ytdPct+'%</td><td style="width:120px;"><span style="display:inline-block;width:'+barW+'%;height:12px;background:'+barColor+';border-radius:3px;vertical-align:middle;"></span></td><td>'+r.pct+'%</td><td>'+r.weeks+'/'+realWeekCount()+'</td></tr>';}});
       document.querySelector('#tableYTD tbody').innerHTML=tbody;
     }}
   }}
@@ -780,14 +817,14 @@ function initAll() {{
   function updateFundPicker() {{
     var strat=document.getElementById('filterStrategy').value, sel=document.getElementById('pickerFund');
     sel.innerHTML='';
-    DATA.funds.filter(function(f){{return strat==='all'||f.strategy===strat;}}).forEach(function(f){{var v=f.navs.filter(function(n){{return n!==null;}});var latest=v.length?v[v.length-1]:null;var name=f.company+'('+f.strategy+')';sel.innerHTML+='<option value="'+f.company+'|'+f.strategy+'">'+name+' ('+f.size+') '+(latest?latest.toFixed(4):'N/A')+'</option>';}});
+    DATA.funds.filter(function(f){{return strat==='all'||f.strategy===strat;}}).forEach(function(f){{var arr=IS_EXCESS?f.excesses:f.navs,v=arr.filter(function(n){{return n!==null;}});var latest=v.length?v[v.length-1]:null;var display=latest===null?'N/A':(IS_EXCESS?(latest*100).toFixed(2)+'%':latest.toFixed(4));var name=f.company+'('+f.strategy+')';sel.innerHTML+='<option value="'+f.company+'|'+f.strategy+'">'+name+' ('+f.size+') '+display+' · '+(latestDate(arr)||'无净值')+'</option>';}});
     drawFundChart();
   }}
   function addLine(){{var val=document.getElementById('pickerFund').value;if(!val)return;if(extraLines.indexOf(val)<0)extraLines.push(val);drawFundChart();}}
   function clearLines(){{extraLines=[];drawFundChart();}}
   function drawFundChart() {{
     var pv=document.getElementById('pickerFund').value, allVals=[pv].concat(extraLines.filter(function(v){{return v!==pv;}})).filter(Boolean), bench=document.getElementById('fundBench').value, series=[];
-    allVals.forEach(function(val,i){{var parts=val.split('|'),name=parts[0],strat=parts.slice(1).join('|');var f=DATA.funds.find(function(f){{return f.company===name&&f.strategy===strat;}});if(!f)return;var arr=IS_EXCESS?f.excesses:f.navs,d=[];arr.forEach(function(n,j){{if(n!==null)d.push([dates[j],n]);}});series.push({{name:name+'('+strat+')',type:'line',data:d,smooth:true,symbol:'circle',symbolSize:5,lineStyle:{{width:3,color:COLORS[i%COLORS.length]}},itemStyle:{{color:COLORS[i%COLORS.length]}}}});}});
+    allVals.forEach(function(val,i){{var parts=val.split('|'),name=parts[0],strat=parts.slice(1).join('|');var f=DATA.funds.find(function(f){{return f.company===name&&f.strategy===strat;}});if(!f)return;var arr=IS_EXCESS?f.excesses:f.navs,d=[];arr.forEach(function(n,j){{d.push([dates[j],n]);}});series.push({{name:name+'('+strat+')',type:'line',data:d,smooth:true,symbol:'circle',symbolSize:5,lineStyle:{{width:3,color:COLORS[i%COLORS.length]}},itemStyle:{{color:COLORS[i%COLORS.length]}}}});}});
     if(bench&&!IS_EXCESS){{var bs=makeBenchSeries(bench);if(bs)series.push(bs);}}
     var fYaf2=IS_EXCESS?function(v){{return (v*100).toFixed(1)+'%';}}:function(v){{return v.toFixed(3);}};
     cF.setOption({{backgroundColor:'transparent',tooltip:{{trigger:'axis',valueFormatter:IS_EXCESS?function(v){{return v!=null?(v*100).toFixed(2)+'%':'-';}}:undefined,backgroundColor:TS[currentTheme].tbg,borderColor:TS[currentTheme].tbc,textStyle:{{color:TS[currentTheme].ttc}}}},legend:{{bottom:0,type:'scroll',textStyle:{{color:TS[currentTheme].alc}},pageTextStyle:{{color:TS[currentTheme].alc}}}},grid:{{left:IS_EXCESS?60:50,right:30,top:20,bottom:40}},xAxis:{{type:'category',data:dates,axisLabel:{{rotate:45,fontSize:10,color:TS[currentTheme].alc}},axisLine:{{lineStyle:{{color:TS[currentTheme].slc}}}},boundaryGap:false}},yAxis:{{type:'value',scale:true,axisLabel:{{formatter:fYaf2,color:TS[currentTheme].alc}},splitLine:{{lineStyle:{{color:TS[currentTheme].slc}}}},axisLine:{{lineStyle:{{color:TS[currentTheme].slc}}}}}},series:series}},true);
@@ -797,12 +834,12 @@ function initAll() {{
   // 6. Ranking matrix
   function updateRankTable() {{
     var strat=document.getElementById('filterRankStrategy').value, size=document.getElementById('filterRankSize').value, search=document.getElementById('searchRank').value.toLowerCase();
-    var funds=DATA.funds.filter(function(f){{return strat==='all'||f.strategy===strat;}}).filter(function(f){{return size==='all'||f.size===size;}}).filter(function(f){{return !search||f.company.toLowerCase().indexOf(search)>=0;}}).map(function(f){{var arr=IS_EXCESS?f.excesses:f.navs,v=arr.filter(function(n){{return n!==null;}});var latest=v.length?v[v.length-1]:null;var prev=v.length>=2?v[v.length-2]:null;var worst=IS_EXCESS_DD&&v.length?Math.min.apply(null,v):null;return{{company:f.company,strategy:f.strategy,vals:arr,size:f.size,final:IS_EXCESS_DD?worst:latest,prev:prev,weeks:v.length}};}}).filter(function(f){{return f.final!==null;}}).sort(function(a,b){{return b.final-a.final;}});
+    var funds=DATA.funds.filter(function(f){{return strat==='all'||f.strategy===strat;}}).filter(function(f){{return size==='all'||f.size===size;}}).filter(function(f){{return !search||f.company.toLowerCase().indexOf(search)>=0;}}).map(function(f){{var arr=IS_EXCESS?f.excesses:f.navs,v=arr.filter(function(n){{return n!==null;}});var latest=v.length?v[v.length-1]:null;var prev=v.length>=2?v[v.length-2]:null;var indices=[];arr.forEach(function(n,j){{if(n!==null)indices.push(j);}});var fromDate=indices.length>=2?DATA.dates[indices[indices.length-2]]:null;var toDate=indices.length?DATA.dates[indices[indices.length-1]]:null;var worst=IS_EXCESS_DD&&v.length?Math.min.apply(null,v):null;return{{company:f.company,strategy:f.strategy,vals:arr,size:f.size,final:IS_EXCESS_DD?worst:latest,current:latest,prev:prev,fromDate:fromDate,toDate:toDate,weeks:DashboardMetrics.realObservationCount(arr,DATA.weekLabels)}};}}).filter(function(f){{return f.final!==null;}}).sort(function(a,b){{return b.final-a.final;}});
     var dates_local = DATA.dates.map(function(d){{return d.slice(5);}});
-    var thead='<tr><th class=\"sl\">排名</th><th class=\"sl\">管理人</th><th class=\"sl\">规模</th><th class=\"sl\">策略</th><th>'+(IS_EXCESS_DD?'最大超额回撤':(IS_EXCESS?'最新超额':'最新净值'))+'</th><th>变动</th><th>覆盖</th>';
+    var thead='<tr><th class=\"sl\">排名</th><th class=\"sl\">管理人</th><th class=\"sl\">规模</th><th class=\"sl\">策略</th><th>'+(IS_EXCESS_DD?'最大超额回撤':(IS_EXCESS?'最新超额':'最新净值'))+'</th><th>'+(IS_EXCESS_DD?'回撤区间变动':(IS_EXCESS?'超额区间变动':'区间收益'))+'</th><th>覆盖</th>';
     dates_local.forEach(function(d){{thead+='<th>'+d+'</th>';}});thead+='</tr>';
     document.querySelector('#tableRank thead').innerHTML=thead;
-    var tbody='';funds.forEach(function(f,i){{var ch=f.final!==null&&f.prev!==null?f.final-f.prev:null,chHtml='-';if(ch!==null){{if(IS_EXCESS_DD){{var cls2=ch>0?'down':'up';chHtml='<span class=\"tag '+cls2+'\">'+(ch>=0?'+':'')+(ch*100).toFixed(1)+'%</span>';}}else{{var cls=ch>0?'up':'down';chHtml='<span class=\"tag '+cls+'\">'+(ch>=0?'+':'')+(ch*100).toFixed(1)+'%</span>';}}}}if(IS_EXCESS_DD){{tbody+='<tr><td class=\"sl\"><b>'+(i+1)+'</b></td><td class=\"sl\">'+fundLink(f.company,f.strategy)+'</td><td class="sl">'+f.size+'</td><td class="sl">'+f.strategy+'</td><td class=\"'+(f.final===0?'nav-up':'nav-down')+'\">'+(f.final*100).toFixed(2)+'%</td><td>'+chHtml+'</td><td>'+f.weeks+'/'+DATA.dates.length+'</td>';dates_local.forEach(function(d,j){{var n=f.vals[j];tbody+=n!==null?'<td style=\"color:'+(n===0?'#27ae60':(n>-0.03?'#f39c12':'#e74c3c'))+'\">'+(n*100).toFixed(2)+'%</td>':'<td style=\"color:#ccc\">·</td>';}});}}else if(IS_EXCESS){{tbody+='<tr><td class=\"sl\"><b>'+(i+1)+'</b></td><td class=\"sl\">'+fundLink(f.company,f.strategy)+'</td><td class="sl">'+f.size+'</td><td class="sl">'+f.strategy+'</td><td class=\"'+(f.final>0?'nav-up':'nav-down')+'\">'+(f.final*100).toFixed(2)+'%</td><td>'+chHtml+'</td><td>'+f.weeks+'/'+DATA.dates.length+'</td>';dates_local.forEach(function(d,j){{var n=f.vals[j];tbody+=n!==null?'<td style=\"color:'+(n>0?'#e74c3c':'#27ae60')+'\">'+(n*100).toFixed(2)+'%</td>':'<td style=\"color:#ccc\">·</td>';}});}}else{{tbody+='<tr><td class=\"sl\"><b>'+(i+1)+'</b></td><td class=\"sl\">'+fundLink(f.company,f.strategy)+'</td><td class="sl">'+f.size+'</td><td class="sl">'+f.strategy+'</td><td class=\"'+(f.final>=1?'nav-up':'nav-down')+'\">'+f.final.toFixed(4)+'</td><td>'+chHtml+'</td><td>'+f.weeks+'/'+DATA.dates.length+'</td>';dates_local.forEach(function(d,j){{var n=f.vals[j];tbody+=n!==null?'<td style=\"color:'+(n>=1?'#e74c3c':'#27ae60')+'\">'+n.toFixed(4)+'</td>':'<td style=\"color:#ccc\">·</td>';}});}}tbody+='</tr>';}});
+    var tbody='';funds.forEach(function(f,i){{var ch=IS_EXCESS?(f.current!==null&&f.prev!==null?f.current-f.prev:null):DashboardMetrics.geometricReturn(f.prev,f.final),chHtml='-';if(ch!==null){{if(IS_EXCESS_DD){{var cls2=ch>0?'up':'down';chHtml='<span class=\"tag '+cls2+'\">'+(ch>=0?'+':'')+(ch*100).toFixed(2)+'个百分点</span>';}}else{{var cls=ch>0?'up':'down';chHtml='<span class=\"tag '+cls+'\"'+(!IS_EXCESS?' title=\"'+f.fromDate+' 至 '+f.toDate+'，按最近两次有效净值计算区间收益\"':'')+'>'+(ch>=0?'+':'')+(ch*100).toFixed(2)+(IS_EXCESS?'个百分点':'%')+'</span>';}}}}if(IS_EXCESS_DD){{tbody+='<tr><td class=\"sl\"><b>'+(i+1)+'</b></td><td class=\"sl\">'+fundLink(f.company,f.strategy)+'</td><td class="sl">'+f.size+'</td><td class="sl">'+f.strategy+'</td><td class=\"'+(f.final===0?'nav-up':'nav-down')+'\">'+(f.final*100).toFixed(2)+'%'+dateNote(f.toDate)+'</td><td>'+chHtml+'</td><td>'+f.weeks+'/'+realWeekCount()+'</td>';dates_local.forEach(function(d,j){{var n=f.vals[j];tbody+=n!==null?'<td style=\"color:'+(n===0?'#27ae60':(n>-0.03?'#f39c12':'#e74c3c'))+'\">'+(n*100).toFixed(2)+'%</td>':'<td style=\"color:#ccc\">·</td>';}});}}else if(IS_EXCESS){{tbody+='<tr><td class=\"sl\"><b>'+(i+1)+'</b></td><td class=\"sl\">'+fundLink(f.company,f.strategy)+'</td><td class="sl">'+f.size+'</td><td class="sl">'+f.strategy+'</td><td class=\"'+(f.final>0?'nav-up':'nav-down')+'\">'+(f.final*100).toFixed(2)+'%'+dateNote(f.toDate)+'</td><td>'+chHtml+'</td><td>'+f.weeks+'/'+realWeekCount()+'</td>';dates_local.forEach(function(d,j){{var n=f.vals[j];tbody+=n!==null?'<td style=\"color:'+(n>0?'#e74c3c':'#27ae60')+'\">'+(n*100).toFixed(2)+'%</td>':'<td style=\"color:#ccc\">·</td>';}});}}else{{tbody+='<tr><td class=\"sl\"><b>'+(i+1)+'</b></td><td class=\"sl\">'+fundLink(f.company,f.strategy)+'</td><td class="sl">'+f.size+'</td><td class="sl">'+f.strategy+'</td><td class=\"'+(f.final>=1?'nav-up':'nav-down')+'\">'+f.final.toFixed(4)+dateNote(f.toDate)+'</td><td>'+chHtml+'</td><td>'+f.weeks+'/'+realWeekCount()+'</td>';dates_local.forEach(function(d,j){{var n=f.vals[j];tbody+=n!==null?'<td style=\"color:'+(n>=1?'#e74c3c':'#27ae60')+'\">'+n.toFixed(4)+'</td>':'<td style=\"color:#ccc\">·</td>';}});}}tbody+='</tr>';}});
     document.querySelector('#tableRank tbody').innerHTML=tbody;
     fixStickyLeft('tableRank', 7);
   }}
@@ -820,7 +857,7 @@ function initAll() {{
     var tbody='';matched.forEach(function(f,i){{
       var valid=f.ranks.filter(function(r){{return r!==null;}}),latest=valid.length?valid[valid.length-1]:null,prevRank=valid.length>=2?valid[valid.length-2]:null,ch=latest!==null&&prevRank!==null?prevRank-latest:null,chHtml='-';
       if(ch!==null){{if(ch>0)chHtml='<span class="tag up">↑'+ch+'</span>';else if(ch<0)chHtml='<span class="tag down">↓'+Math.abs(ch)+'</span>';else chHtml='<span style="color:#888">─</span>';}}
-      tbody+='<tr><td class="sl"><b>'+(i+1)+'</b></td><td class="sl">'+fundLink(f.company,f.strategy)+'</td><td class="sl">'+f.size+'</td><td class="sl">'+f.strategy+'</td><td><b>'+(latest||'-')+'</b></td><td>'+chHtml+'</td>';
+      tbody+='<tr><td class="sl"><b>'+(i+1)+'</b></td><td class="sl">'+fundLink(f.company,f.strategy)+'</td><td class="sl">'+f.size+'</td><td class="sl">'+f.strategy+'</td><td><b>'+(latest||'-')+'</b>'+dateNote(latestDate(f.ranks))+'</td><td>'+chHtml+'</td>';
       dates_local.forEach(function(d,j){{var r=f.ranks[j];if(r!==null){{var alpha=Math.max(0.3,1-r/Math.max(valid.length,50)),bg=r<=5?'#27ae60':(r<=10?'#2ecc71':(r<=20?'#f39c12':'#e74c3c'));tbody+='<td style="background:'+bg+';color:#fff;font-weight:600;opacity:'+alpha.toFixed(2)+'">'+r+'</td>';}}else{{tbody+='<td style="color:#ccc">·</td>';}}}});
       tbody+='</tr>';
     }});
@@ -859,7 +896,7 @@ function initAll() {{
     var tbody=''; rows.forEach(function(r,i) {{
       var f=r.f, w=r.w, wrPct=(w.rate*100).toFixed(1), wrCls=w.rate>=0.6?'nav-up':(w.rate>=0.4?'':'nav-down');
       var exArr=f.excesses||[], exValid=exArr.filter(function(n){{return n!==null;}}), cumEx=exValid.length?exValid[exValid.length-1]:null;
-      var cumHtml=cumEx!==null?'<td class="'+(cumEx>0?'nav-up':'nav-down')+'" style="font-weight:600">'+(cumEx>=0?'+':'')+(cumEx*100).toFixed(2)+'%</td>':'<td style="color:#888">-</td>';
+      var cumHtml=cumEx!==null?'<td class="'+(cumEx>0?'nav-up':'nav-down')+'" style="font-weight:600">'+(cumEx>=0?'+':'')+(cumEx*100).toFixed(2)+'%'+dateNote(latestDate(f.excesses))+'</td>':'<td style="color:#888">-</td>';
       var we=f.weeklyExcess||[], weValid=we.filter(function(v){{return v!==null;}}), esSharpe=null;
       if(weValid.length>1){{var em=weValid.reduce(function(a,b){{return a+b;}},0)/weValid.length;var esd=Math.sqrt(weValid.reduce(function(s,v){{return s+Math.pow(v-em,2);}},0)/(weValid.length-1));esSharpe=esd>0?em/esd*Math.sqrt(52):null;}}
       var esHtml=esSharpe!==null?'<td class="'+(esSharpe>0?'nav-up':'nav-down')+'" style="font-weight:600">'+esSharpe.toFixed(2)+'</td>':'<td style="color:#888">-</td>';
@@ -930,29 +967,29 @@ function initAll() {{
   window.updateFundPicker = updateFundPicker;
 
   // Wire events (all through window.xxx to always call latest functions)
-  document.getElementById('filterStrategy').addEventListener('change', function(){{ window.updateFundPicker(); }});
-  document.getElementById('pickerFund').addEventListener('change', function(){{ window.drawFundChart(); }});
-  document.getElementById('fundBench').addEventListener('change', function(){{ window.drawFundChart(); }});
-  document.getElementById('filterRankStrategy').addEventListener('change', function(){{ syncSizeDropdown(document.getElementById('filterRankSize'), this.value, 'all'); window.updateRankTable(); }});
-  document.getElementById('filterRankSize').addEventListener('change', function(){{ window.updateRankTable(); }});
-  document.getElementById('searchRank').addEventListener('input', function(){{ window.updateRankTable(); }});
-  document.getElementById('gridStrategy').addEventListener('change', function(){{ window.updateGridSizes(); }});
-  document.getElementById('gridSize').addEventListener('change', function(){{ window.drawGridChart(); }});
-  document.getElementById('gridBench').addEventListener('change', function(){{ window.drawGridChart(); }});
-  document.getElementById('gridSearch').addEventListener('input', function(){{ window.drawGridChart(); }});
-  document.getElementById('wrWeek').addEventListener('change', function(){{ window.updateWRTable(); }});
-  document.getElementById('wrSize').addEventListener('change', function(){{ window.updateWRTable(); }});
-  document.getElementById('wrSearch').addEventListener('input', function(){{ window.updateWRTable(); }});
-  document.getElementById('ytdStrategy').addEventListener('change', function(){{ syncSizeDropdown(document.getElementById('ytdSize'), this.value, 'all'); window.updateYTDTable(); }});
-  document.getElementById('ytdSize').addEventListener('change', function(){{ window.updateYTDTable(); }});
-  document.getElementById('ytdSearch').addEventListener('input', function(){{ window.updateYTDTable(); }});
-  document.getElementById('wrStrategy').addEventListener('change', function(){{ syncSizeDropdown(document.getElementById('wrSize'), this.value, 'all'); window.updateWRTable(); }});
-  document.getElementById('rankMatrixStrategy').addEventListener('change', function(){{ syncSizeDropdown(document.getElementById('rankMatrixSize'), this.value, 'all'); window.updateRankMatrix(); }});
-  document.getElementById('rankMatrixSize').addEventListener('change', function(){{ window.updateRankMatrix(); }});
-  document.getElementById('rankMatrixSearch').addEventListener('input', function(){{ window.updateRankMatrix(); }});
-  document.getElementById('excessMatrixStrategy').addEventListener('change', function(){{ syncSizeDropdown(document.getElementById('excessMatrixSize'), this.value, 'all'); window.updateExcessMatrix(); }});
-  document.getElementById('excessMatrixSize').addEventListener('change', function(){{ window.updateExcessMatrix(); }});
-  document.getElementById('excessMatrixSearch').addEventListener('input', function(){{ window.updateExcessMatrix(); }});
+  document.getElementById('filterStrategy').onchange = function(){{ window.updateFundPicker(); }};
+  document.getElementById('pickerFund').onchange = function(){{ window.drawFundChart(); }};
+  document.getElementById('fundBench').onchange = function(){{ window.drawFundChart(); }};
+  document.getElementById('filterRankStrategy').onchange = function(){{ syncSizeDropdown(document.getElementById('filterRankSize'), this.value, 'all'); window.updateRankTable(); }};
+  document.getElementById('filterRankSize').onchange = function(){{ window.updateRankTable(); }};
+  document.getElementById('searchRank').oninput = function(){{ window.updateRankTable(); }};
+  document.getElementById('gridStrategy').onchange = function(){{ window.updateGridSizes(); }};
+  document.getElementById('gridSize').onchange = function(){{ window.drawGridChart(); }};
+  document.getElementById('gridBench').onchange = function(){{ window.drawGridChart(); }};
+  document.getElementById('gridSearch').oninput = function(){{ window.drawGridChart(); }};
+  document.getElementById('wrWeek').onchange = function(){{ window.updateWRTable(); }};
+  document.getElementById('wrSize').onchange = function(){{ window.updateWRTable(); }};
+  document.getElementById('wrSearch').oninput = function(){{ window.updateWRTable(); }};
+  document.getElementById('ytdStrategy').onchange = function(){{ syncSizeDropdown(document.getElementById('ytdSize'), this.value, 'all'); window.updateYTDTable(); }};
+  document.getElementById('ytdSize').onchange = function(){{ window.updateYTDTable(); }};
+  document.getElementById('ytdSearch').oninput = function(){{ window.updateYTDTable(); }};
+  document.getElementById('wrStrategy').onchange = function(){{ syncSizeDropdown(document.getElementById('wrSize'), this.value, 'all'); window.updateWRTable(); }};
+  document.getElementById('rankMatrixStrategy').onchange = function(){{ syncSizeDropdown(document.getElementById('rankMatrixSize'), this.value, 'all'); window.updateRankMatrix(); }};
+  document.getElementById('rankMatrixSize').onchange = function(){{ window.updateRankMatrix(); }};
+  document.getElementById('rankMatrixSearch').oninput = function(){{ window.updateRankMatrix(); }};
+  document.getElementById('excessMatrixStrategy').onchange = function(){{ syncSizeDropdown(document.getElementById('excessMatrixSize'), this.value, 'all'); window.updateExcessMatrix(); }};
+  document.getElementById('excessMatrixSize').onchange = function(){{ window.updateExcessMatrix(); }};
+  document.getElementById('excessMatrixSearch').oninput = function(){{ window.updateExcessMatrix(); }};
 
   // Trigger initial render (fire change events to populate size dropdowns)
   document.getElementById('wrStrategy').dispatchEvent(new Event('change'));
@@ -964,6 +1001,9 @@ function initAll() {{
 }}
 
 initAll();
+function realWeekCount(){{return DATA.weekLabels.filter(function(w){{return !w.startsWith('BASELINE-');}}).length;}}
+function latestDate(values){{var p=DashboardMetrics.latestObservation(values,DATA.dates);return p?p.date:null;}}
+function dateNote(d){{if(!d)return '';var stale=d!==DATA.dates[DATA.dates.length-1];return '<br><small style="font-weight:400;color:var(--text-secondary)">'+d+(stale?' · 停更':'')+'</small>';}}
 function fundLink(c,s){{return '<span class="fund-link" data-company="'+c+'" data-strategy="'+s+'">'+c+'</span>';}}
 var productChart1=null,productChart2=null,currentPFund=null;
 function showProductDetail(company,strategy){{var f=ABS_DATA.funds.find(function(ff){{return ff.company===company&&ff.strategy===strategy;}});if(!f)return;currentPFund=f;document.getElementById('modalTitle').textContent=f.company+' · '+f.strategy+' · '+f.size;var dates=ABS_DATA.dates,ws=dates.length,selS=document.getElementById('rangeStart'),selE=document.getElementById('rangeEnd');selS.innerHTML='';selE.innerHTML='';dates.forEach(function(d,i){{var opt='<option value="'+i+'">'+d.slice(5)+'</option>';selS.innerHTML+=opt;selE.innerHTML+=opt;}});selS.value=0;selE.value=ws-1;document.getElementById('productModal').classList.add('show');setTimeout(function(){{if(!productChart1){{productChart1=echarts.init(document.getElementById('chartProductNav'));productChart2=echarts.init(document.getElementById('chartProductWeekly'));}}else{{productChart1.resize();productChart2.resize();}}updateProductMetrics();}},50);}}
@@ -976,6 +1016,8 @@ function updateProductMetrics(){{
   var f=currentPFund;if(!f)return;
   var sI=parseInt(document.getElementById('rangeStart').value),eI=parseInt(document.getElementById('rangeEnd').value);
   if(eI<sI){{var t=sI;sI=eI;eI=t;}}
+  var selectedStart=sI,selectedEnd=eI,available=[];for(var j=sI;j<=eI;j++){{if(DashboardMetrics.isFiniteNumber(f.navs[j]))available.push(j);}}
+  if(available.length){{sI=available[0];eI=available[available.length-1];}}
   var dates=ABS_DATA.dates.slice(sI,eI+1),statWlabs=ABS_DATA.weekLabels.slice(sI+1,eI+1),navsR=f.navs.slice(sI,eI+1),excsR=f.excesses.slice(sI,eI+1),wData=[];
   statWlabs.forEach(function(w){{var wd=ABS_DATA.weeklyData[w];if(wd){{var row=wd.find(function(r){{return r.company===f.company&&r.strategy===f.strategy;}});if(row)wData.push(row);}}}});
   var wRets=wData.map(function(row){{return row.weekly_return;}});
@@ -990,9 +1032,9 @@ function updateProductMetrics(){{
   cards+=metricCard(metrics.winRate,'周胜率',function(v){{return formatMetricPercent(v,false);}},false);
   cards+='<div class="modal-mcard"><div class="mv">'+metrics.weekCount+'</div><div class="ml">数据周数</div></div>';
   document.getElementById('modalMetrics').innerHTML=cards;
-  document.getElementById('rangeInfo').textContent=metrics.weekCount+' 周 ('+dates[0]+' ~ '+dates[dates.length-1]+')';
-  var navData=[];navsR.forEach(function(n,i){{if(n!==null)navData.push([dates[i].slice(5),n]);}});
-  var excData=[];excsR.forEach(function(n,i){{if(n!==null)excData.push([dates[i].slice(5),n]);}});
+  document.getElementById('rangeInfo').textContent=metrics.weekCount+' 周 ('+dates[0]+' ~ '+dates[dates.length-1]+')'+((sI!==selectedStart||eI!==selectedEnd)?' · 已按有效净值日期计算':'');
+  var navData=[];navsR.forEach(function(n,i){{navData.push([dates[i].slice(5),n]);}});
+  var excData=[];excsR.forEach(function(n,i){{excData.push([dates[i].slice(5),n]);}});
   var ts=TS[currentTheme]||TS.dark;
   productChart1.setOption({{backgroundColor:'transparent',tooltip:{{trigger:'axis',backgroundColor:ts.tbg,borderColor:ts.tbc,textStyle:{{color:ts.ttc}}}},legend:{{bottom:0,textStyle:{{color:ts.alc}}}},grid:{{left:60,right:30,top:20,bottom:40}},xAxis:{{type:'category',data:dates.map(function(d){{return d.slice(5);}}),axisLabel:{{rotate:45,fontSize:10,color:ts.alc}},axisLine:{{lineStyle:{{color:ts.slc}}}},boundaryGap:false}},yAxis:[{{type:'value',scale:true,axisLabel:{{formatter:function(v){{return v.toFixed(3);}},color:ts.alc}},splitLine:{{lineStyle:{{color:ts.slc}}}}}},{{type:'value',scale:true,axisLabel:{{formatter:function(v){{return(v*100).toFixed(1)+'%';}},color:ts.alc}},splitLine:{{show:false}}}}],series:[{{name:'累计净值',type:'line',data:navData,smooth:true,symbol:'circle',symbolSize:4,lineStyle:{{width:3,color:'#d4a050'}},itemStyle:{{color:'#d4a050'}},tooltip:{{valueFormatter:function(v){{return v!=null?v.toFixed(4):'-';}}}}}},{{name:'超额收益',type:'line',yAxisIndex:1,data:excData,smooth:true,symbol:'diamond',symbolSize:4,lineStyle:{{width:2,color:'#60a5fa',type:'dashed'}},itemStyle:{{color:'#60a5fa'}},tooltip:{{valueFormatter:function(v){{return v!=null?(v*100).toFixed(2)+'%':'-';}}}}}}]}},true);
   var ddData=DashboardMetrics.excessDrawdownSeries(excsR,dates);
